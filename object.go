@@ -156,15 +156,26 @@ func (s3 *S3) FilePut(u UploadInput) (PutResponse, error) {
 		return PutResponse{}, err
 	}
 
-	content := make([]byte, fSize)
-	_, err = u.Body.Read(content)
+	// Hash the whole body for x-amz-content-sha256. A single Read may return
+	// fewer bytes than asked for (on Linux, reads from a file are capped at
+	// 1 GiB), so stream it through the hash instead.
+	if _, err := u.Body.Seek(0, io.SeekStart); err != nil {
+		return PutResponse{}, err
+	}
+	h := sha256.New()
+	n, err := io.Copy(h, u.Body)
 	if err != nil {
 		return PutResponse{}, err
 	}
-	u.Body.Seek(0, 0)
+	if n != fSize {
+		return PutResponse{}, fmt.Errorf("read %d bytes of body, expected %d", n, fSize)
+	}
+	if _, err := u.Body.Seek(0, io.SeekStart); err != nil {
+		return PutResponse{}, err
+	}
 
-	req, er := http.NewRequest(http.MethodPut, s3.getURL(u.Bucket, u.ObjectKey), u.Body)
-	if er != nil {
+	req, err := http.NewRequest(http.MethodPut, s3.getURL(u.Bucket, u.ObjectKey), u.Body)
+	if err != nil {
 		return PutResponse{}, err
 	}
 
@@ -172,8 +183,6 @@ func (s3 *S3) FilePut(u UploadInput) (PutResponse, error) {
 		u.ContentType = "application/octet-stream"
 	}
 
-	h := sha256.New()
-	h.Write(content)
 	req.Header.Set("x-amz-content-sha256", fmt.Sprintf("%x", h.Sum(nil)))
 
 	req.Header.Set("Content-Type", u.ContentType)
